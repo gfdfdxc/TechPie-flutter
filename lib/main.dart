@@ -101,6 +101,9 @@ void main(List<String> args) async {
     fvp.registerWith(options: options);
   }
   StartupTrace.mark('binding');
+  if (isIos() && isPhoneDisplay(WidgetsBinding.instance.platformDispatcher.views.first)) {
+    await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  }
   await initializePlatformCapabilities();
   StartupTrace.mark('platform_capabilities');
   WindowService.instance.ensureInitialized();

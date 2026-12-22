@@ -451,6 +451,100 @@ void main() {
     },
   );
 
+  testWidgets(
+    'fullscreen keeps the recording and handles Escape and back',
+    (tester) async {
+      final player = _VideoPlayer();
+      final previous = VideoPlayerPlatform.instance;
+      VideoPlayerPlatform.instance = player;
+      addTearDown(() => VideoPlayerPlatform.instance = previous);
+      final calls = <String>[];
+      const channel = MethodChannel('techpie/player_fullscreen');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return null;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ElrcPlayerPage(
+            logger: DebugLogger(),
+            courseName: 'Networks',
+            lessonTitle: 'Week 1',
+            sources: [ElrcSource('Main', Uri.parse('https://example.com/1.mp4'))],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('全屏'));
+      await tester.pumpAndSettle();
+      expect(find.text('Week 1'), findsNothing);
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.byType(Slider), findsNothing);
+      await tester.tap(find.byType(VideoPlayer));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('暂停'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('Week 1'), findsOneWidget);
+      await tester.tap(find.byTooltip('全屏'));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('播放'), findsOneWidget);
+      expect(calls, ['enter', 'exit', 'enter', 'exit']);
+      expect(player.sources, hasLength(1));
+      expect(player.disposed, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'phone rotation follows orientation and respects manual exit',
+    (tester) async {
+      final player = _VideoPlayer();
+      final previous = VideoPlayerPlatform.instance;
+      VideoPlayerPlatform.instance = player;
+      addTearDown(() => VideoPlayerPlatform.instance = previous);
+      tester.view.devicePixelRatio = 1;
+      tester.view.display.size = const Size(390, 844);
+      addTearDown(tester.view.display.resetSize);
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ElrcPlayerPage(
+            logger: DebugLogger(),
+            courseName: 'Networks',
+            lessonTitle: 'Week 1',
+            sources: [ElrcSource('Main', Uri.parse('https://example.com/1.mp4'))],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('全屏'), findsOneWidget);
+      tester.view.physicalSize = const Size(844, 390);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('退出全屏'));
+      await tester.pumpAndSettle();
+      expect(find.text('Week 1'), findsOneWidget);
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(844, 390);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('退出全屏'), findsOneWidget);
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(find.text('Week 1'), findsOneWidget);
+      expect(player.sources, hasLength(1));
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}),
+  );
+
   testWidgets('failed controls keep the recording and its last confirmed position', (tester) async {
     final player = _VideoPlayer()..failNextPlay = true;
     final previousPlatform = VideoPlayerPlatform.instance;

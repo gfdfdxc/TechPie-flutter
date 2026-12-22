@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:fvp/fvp.dart' show FvpCreateCancellation;
 import 'package:video_player/video_player.dart';
 
@@ -44,6 +45,87 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
   String? _loadStage = '初始化';
   bool get _loading => _loadStage != null;
   bool _closing = false;
+  static const _window = MethodChannel('techpie/player_fullscreen');
+  bool _fullscreen = false;
+  bool _phone = false;
+  Orientation? _orientation;
+  bool _controlsVisible = true;
+  Timer? _hideTimer;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final orientation = MediaQuery.orientationOf(context);
+    if (_orientation == null) {
+      _phone = isPhoneDisplay(View.of(context));
+      if (_phone && isIos()) {
+        unawaited(
+          SystemChrome.setPreferredOrientations([
+            DeviceOrientation.portraitUp,
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight,
+          ]),
+        );
+      }
+    }
+    if (_phone && !_closing && _error == null && orientation != _orientation) {
+      _setFullscreen(orientation == Orientation.landscape);
+    }
+    _orientation = orientation;
+  }
+
+  Future<void> _updateSystemUi(bool enabled) async {
+    try {
+      if (isDesktop()) {
+        await _window.invokeMethod<void>(enabled ? 'enter' : 'exit');
+      } else if (isIos()) {
+        await SystemChrome.setEnabledSystemUIMode(
+          SystemUiMode.manual,
+          overlays: enabled ? [] : SystemUiOverlay.values,
+        );
+      } else if (isAndroid() || isOhos()) {
+        await SystemChrome.setEnabledSystemUIMode(
+          enabled ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+        );
+      }
+    } on MissingPluginException {
+      // An older runner can still expand the video within the app.
+    } on PlatformException {
+      _trace('全屏', '系统未能切换全屏模式');
+    }
+  }
+
+  void _setFullscreen(bool enabled) {
+    if (_fullscreen == enabled) return;
+    setState(() {
+      _fullscreen = enabled;
+      _controlsVisible = true;
+    });
+    _scheduleHide();
+    unawaited(_updateSystemUi(enabled));
+  }
+
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    if (!_fullscreen || _controller?.value.isPlaying != true) return;
+    _hideTimer = Timer(const Duration(seconds: 3), () {
+      if (_scrubbingMilliseconds == null && _controller?.value.isPlaying == true) {
+        setState(() => _controlsVisible = false);
+      }
+    });
+  }
+
+  void _showControls() {
+    if (!_controlsVisible) setState(() => _controlsVisible = true);
+    _scheduleHide();
+  }
+
+  Widget _fullscreenButton() => IconButton(
+        tooltip: _fullscreen ? '退出全屏' : '全屏',
+        onPressed: () => _setFullscreen(!_fullscreen),
+        icon: Icon(_fullscreen ? Icons.fullscreen_exit : Icons.fullscreen),
+      );
+
   bool _controlling = false;
   String? _error;
   double? _scrubbingMilliseconds;
@@ -54,6 +136,11 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
   void initState() {
     super.initState();
     _logger = widget.logger;
+    if (isMacOs()) {
+      _window.setMethodCallHandler((call) async {
+        if (call.method == 'exited' && mounted) _setFullscreen(false);
+      });
+    }
     unawaited(_load(0));
   }
 
@@ -101,6 +188,7 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
     if (_resumePlaying) await _runControl(controller, '播放', controller.play);
     if (!_isCurrent(controller)) return;
     setState(() => _loadStage = null);
+    _showControls();
     _onPlaybackChanged();
   }
 
@@ -120,6 +208,7 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
   }
 
   void _showError([String? reason]) {
+    _setFullscreen(false);
     final status = widget.takeFailureStatus?.call(_selected);
     final message = reason ??
         switch (status) {
@@ -188,6 +277,7 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
           _controlling = false;
           _scrubbingMilliseconds = null;
         });
+        _scheduleHide();
         _onPlaybackChanged();
       }
     }
@@ -207,7 +297,10 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
   void _close() => Navigator.of(context).maybePop();
 
   void _onPop(bool didPop, void _) {
-    if (!didPop) return;
+    if (!didPop) {
+      _setFullscreen(false);
+      return;
+    }
     _closing = true;
     _creation?.cancel();
     final controller = _controller;
@@ -229,6 +322,12 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
 
   @override
   void dispose() {
+    if (isMacOs()) _window.setMethodCallHandler(null);
+    _hideTimer?.cancel();
+    if (_fullscreen) unawaited(_updateSystemUi(false));
+    if (_phone && isIos()) {
+      unawaited(SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]));
+    }
     _creation?.cancel();
     final controller = _controller;
     _controller = null;
@@ -280,7 +379,7 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
               ),
             ),
             Text(_formatTime(value.duration)),
-            const SizedBox(width: 12),
+            _fullscreenButton(),
           ],
         );
       },
@@ -329,80 +428,128 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
     }
 
     final controller = _controller!;
-    return Column(
-      children: [
-        Expanded(
-          child: ColoredBox(
-            color: Colors.black,
-            child: Center(
-              child: AspectRatio(
-                aspectRatio: controller.value.aspectRatio,
-                child: VideoPlayer(controller),
-              ),
-            ),
-          ),
+    final video = ColoredBox(
+      color: Colors.black,
+      child: Center(
+        child: AspectRatio(
+          aspectRatio: controller.value.aspectRatio,
+          child: VideoPlayer(controller),
         ),
-        _playbackControls(controller),
-      ],
+      ),
+    );
+    if (!_fullscreen) {
+      return Column(children: [Expanded(child: video), _playbackControls(controller)]);
+    }
+    return MouseRegion(
+      onHover: (_) => _showControls(),
+      child: Listener(
+        onPointerDown: (_) => _showControls(),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onDoubleTap: () => _setFullscreen(false),
+              child: video,
+            ),
+            if (_controlsVisible)
+              Align(
+                alignment: Alignment.bottomCenter,
+                child: ColoredBox(
+                  color: Colors.black54,
+                  child: SafeArea(top: false, child: _playbackControls(controller)),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) => PopScope<void>(
+        canPop: !_fullscreen,
         onPopInvokedWithResult: _onPop,
-        child: Scaffold(
-          appBar: isIos()
-              ? IosNativeNavigationBar(
-                  title: widget.courseName,
-                  leadingItems: const [
-                    IosNativeNavigationBarItem(
-                      id: 'back',
-                      sfSymbol: 'chevron.left',
-                      accessibilityLabel: '返回',
+        child: _fullscreen
+            ? CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.escape): () => _setFullscreen(false),
+                },
+                child: Focus(
+                  autofocus: true,
+                  child: Theme(
+                    data: ThemeData.dark(),
+                    child: Scaffold(
+                      backgroundColor: Colors.black,
+                      body: _loading
+                          ? SafeArea(
+                              child: Stack(
+                                children: [
+                                  _playbackArea(),
+                                  Align(alignment: Alignment.topRight, child: _fullscreenButton()),
+                                ],
+                              ),
+                            )
+                          : _playbackArea(),
                     ),
-                  ],
-                  onItemPressed: (_) => _close(),
-                )
-              : AppBar(
-                  leading: BackButton(onPressed: _close),
-                  title: Text(widget.courseName),
-                ),
-          body: SafeArea(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                  child: Text(
-                    widget.lessonTitle,
-                    style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),
-                if (widget.sources.length > 1)
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                    child: Row(
-                      children: [
-                        for (var index = 0; index < widget.sources.length; index++) ...[
-                          if (index > 0) const SizedBox(width: 8),
-                          ChoiceChip(
-                            label: Text(widget.sources[index].label),
-                            selected: index == _selected,
-                            onSelected: _loading || _controlling
-                                ? null
-                                : (selected) {
-                                    if (selected) unawaited(_load(index));
-                                  },
+              )
+            : Scaffold(
+                appBar: isIos()
+                    ? IosNativeNavigationBar(
+                        title: widget.courseName,
+                        leadingItems: const [
+                          IosNativeNavigationBarItem(
+                            id: 'back',
+                            sfSymbol: 'chevron.left',
+                            accessibilityLabel: '返回',
                           ),
                         ],
-                      ],
-                    ),
+                        onItemPressed: (_) => _close(),
+                      )
+                    : AppBar(
+                        leading: BackButton(onPressed: _close),
+                        title: Text(widget.courseName),
+                      ),
+                body: SafeArea(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                        child: Text(
+                          widget.lessonTitle,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                      if (widget.sources.length > 1)
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                          child: Row(
+                            children: [
+                              for (var index = 0; index < widget.sources.length; index++) ...[
+                                if (index > 0) const SizedBox(width: 8),
+                                ChoiceChip(
+                                  label: Text(widget.sources[index].label),
+                                  selected: index == _selected,
+                                  onSelected: _loading || _controlling
+                                      ? null
+                                      : (selected) {
+                                          if (selected) unawaited(_load(index));
+                                        },
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      Expanded(child: _playbackArea()),
+                    ],
                   ),
-                Expanded(child: _playbackArea()),
-              ],
-            ),
-          ),
-        ),
+                ),
+              ),
       );
 }

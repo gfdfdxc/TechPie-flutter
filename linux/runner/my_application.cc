@@ -18,6 +18,8 @@ struct _MyApplication {
   char** dart_entrypoint_arguments;
   FlMethodChannel* deadline_channel;
   FlMethodChannel* elrc_media_channel;
+  FlMethodChannel* player_channel;
+  gboolean player_fullscreen;
   gboolean pending_deadlines;
   UniAuthWindow* uni_auth_window;
 };
@@ -339,6 +341,28 @@ static void my_application_activate(GApplication* application) {
   self->elrc_media_channel = fl_method_channel_new(
       fl_engine_get_binary_messenger(fl_view_get_engine(view)), "techpie/elrc_media", FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(self->elrc_media_channel, elrc_media_call, nullptr, nullptr);
+  g_clear_object(&self->player_channel);
+  self->player_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "techpie/player_fullscreen", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(
+      self->player_channel,
+      [](FlMethodChannel*, FlMethodCall* call, gpointer data) {
+        auto* app = MY_APPLICATION(data);
+        auto* host = gtk_application_get_active_window(GTK_APPLICATION(app));
+        const auto* method = fl_method_call_get_name(call);
+        if (host && g_str_equal(method, "enter")) {
+          auto* surface = gtk_widget_get_window(GTK_WIDGET(host));
+          if (surface && !(gdk_window_get_state(surface) & GDK_WINDOW_STATE_FULLSCREEN)) {
+            app->player_fullscreen = TRUE;
+            gtk_window_fullscreen(host);
+          }
+        } else if (host && g_str_equal(method, "exit") && app->player_fullscreen) {
+          app->player_fullscreen = FALSE;
+          gtk_window_unfullscreen(host);
+        }
+        fl_method_call_respond_success(call, nullptr, nullptr);
+      }, self, nullptr);
   delete self->uni_auth_window;
   self->uni_auth_window = new UniAuthWindow(
       fl_engine_get_binary_messenger(fl_view_get_engine(view)), window);
@@ -417,6 +441,7 @@ static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   delete self->uni_auth_window;
   self->uni_auth_window = nullptr;
+  g_clear_object(&self->player_channel);
   if (self->deadline_channel) {
     fl_method_channel_set_method_call_handler(self->deadline_channel, nullptr, nullptr, nullptr);
   }

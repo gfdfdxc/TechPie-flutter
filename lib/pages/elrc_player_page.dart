@@ -51,6 +51,11 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
   Orientation? _orientation;
   bool _controlsVisible = true;
   Timer? _hideTimer;
+  bool _controlling = false;
+  String? _error;
+  double? _scrubbingMilliseconds;
+  Duration _resumePosition = Duration.zero;
+  bool _resumePlaying = true;
 
   @override
   void didChangeDependencies() {
@@ -100,6 +105,8 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
     setState(() {
       _fullscreen = enabled;
       _controlsVisible = true;
+      // Rotating during a drag removes the slider before onChangeEnd fires.
+      if (!_controlling) _scrubbingMilliseconds = null;
     });
     _scheduleHide();
     unawaited(_updateSystemUi(enabled));
@@ -125,12 +132,6 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
         onPressed: () => _setFullscreen(!_fullscreen),
         icon: Icon(_fullscreen ? Icons.fullscreen_exit : Icons.fullscreen),
       );
-
-  bool _controlling = false;
-  String? _error;
-  double? _scrubbingMilliseconds;
-  Duration _resumePosition = Duration.zero;
-  bool _resumePlaying = true;
 
   @override
   void initState() {
@@ -204,6 +205,7 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
     } else if (!_loading && !_controlling && value.isInitialized) {
       _resumePosition = value.position;
       _resumePlaying = value.isPlaying;
+      if (!_controlsVisible && !value.isPlaying) _showControls();
     }
   }
 
@@ -316,6 +318,15 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
   Future<void> _seek(VideoPlayerController controller, double milliseconds) async {
     if (!_isCurrent(controller) || _controlling) return;
     final target = Duration(milliseconds: milliseconds.round());
+    // FVP emits completion when MDK has stopped. A seek on a stopped player
+    // updates the Flutter position but leaves the last frame on screen and
+    // starts playback at zero. Reopen only for a seek away from the end.
+    if (!kIsWeb && controller.value.isCompleted && target < controller.value.duration) {
+      _resumePosition = target;
+      _resumePlaying = false;
+      await _load(_selected);
+      return;
+    }
     _scrubbingMilliseconds = milliseconds;
     await _runControl(controller, '拖动进度', () => controller.seekTo(target));
   }
@@ -453,8 +464,10 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
               child: video,
             ),
             if (_controlsVisible)
-              Align(
-                alignment: Alignment.bottomCenter,
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
                 child: ColoredBox(
                   color: Colors.black54,
                   child: SafeArea(top: false, child: _playbackControls(controller)),

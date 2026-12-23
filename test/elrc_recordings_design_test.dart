@@ -481,6 +481,10 @@ void main() {
       await tester.tap(find.byTooltip('全屏'));
       await tester.pumpAndSettle();
       expect(find.text('Week 1'), findsNothing);
+      final video = tester.getRect(find.byType(VideoPlayer));
+      final slider = tester.getRect(find.byType(Slider));
+      expect(slider.height, lessThanOrEqualTo(56));
+      expect(slider.top, greaterThan(video.center.dy));
       await tester.pump(const Duration(seconds: 4));
       expect(find.byType(Slider), findsNothing);
       await tester.tap(find.byType(VideoPlayer));
@@ -498,6 +502,45 @@ void main() {
       expect(calls, ['enter', 'exit', 'enter', 'exit']);
       expect(player.sources, hasLength(1));
       expect(player.disposed, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'seeking after playback ends prepares the requested paused frame in fullscreen',
+    (tester) async {
+      final player = _VideoPlayer();
+      final previous = VideoPlayerPlatform.instance;
+      VideoPlayerPlatform.instance = player;
+      addTearDown(() => VideoPlayerPlatform.instance = previous);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ElrcPlayerPage(
+            logger: DebugLogger(),
+            courseName: 'Networks',
+            lessonTitle: 'Week 1',
+            sources: [ElrcSource('Main', Uri.parse('https://example.com/1.mp4'))],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('全屏'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.byType(Slider), findsNothing);
+      player._events[0]!.add(VideoEvent(eventType: VideoEventType.completed));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('播放'), findsOneWidget);
+      tester.widget<Slider>(find.byType(Slider)).onChangeEnd!(12000);
+      await tester.pumpAndSettle();
+      expect(player.disposed, [0]);
+      expect(player.positions[1], const Duration(seconds: 12));
+      expect(player.played, [0]);
+      expect(find.byTooltip('退出全屏'), findsOneWidget);
+      await tester.tap(find.byTooltip('播放'));
+      await tester.pumpAndSettle();
+      expect(player.played, [0, 1]);
+      await tester.pumpWidget(const SizedBox());
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );

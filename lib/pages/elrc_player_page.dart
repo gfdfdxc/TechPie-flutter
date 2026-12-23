@@ -46,6 +46,7 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
   bool get _loading => _loadStage != null;
   bool _closing = false;
   static const _window = MethodChannel('techpie/player_fullscreen');
+  static const _android = MethodChannel('techpie/platform');
   bool _fullscreen = false;
   bool _phone = false;
   Orientation? _orientation;
@@ -81,8 +82,7 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
       if (isAndroid()) {
         // MainActivity also reapplies its phone orientation policy on each
         // configuration change, so it needs the entire player route lifetime.
-        await const MethodChannel('techpie/platform')
-            .invokeMethod<void>('setElrcPlayerActive', active);
+        await _android.invokeMethod<void>('setElrcPlayerActive', active);
       } else if (isIos() || isOhos()) {
         await SystemChrome.setPreferredOrientations([
           if (active || isIos()) DeviceOrientation.portraitUp,
@@ -105,7 +105,9 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
           SystemUiMode.manual,
           overlays: enabled ? [] : SystemUiOverlay.values,
         );
-      } else if (isAndroid() || isOhos()) {
+      } else if (isAndroid()) {
+        await _android.invokeMethod<void>('setElrcFullscreen', enabled);
+      } else if (isOhos()) {
         await SystemChrome.setEnabledSystemUIMode(
           enabled ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
         );

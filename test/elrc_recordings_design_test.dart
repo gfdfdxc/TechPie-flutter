@@ -737,12 +737,11 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       final orientations = <Object?>[];
       final systemUi = <Object?>[];
-      final androidPlayerActive = <Object?>[];
+      final androidCalls = <(String, Object?)>[];
       const androidChannel = MethodChannel('techpie/platform');
       final messenger = tester.binding.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(androidChannel, (call) async {
-        expect(call.method, 'setElrcPlayerActive');
-        androidPlayerActive.add(call.arguments);
+        androidCalls.add((call.method, call.arguments));
         return null;
       });
       addTearDown(() => messenger.setMockMethodCallHandler(androidChannel, null));
@@ -782,7 +781,7 @@ void main() {
       final platform = Theme.of(tester.element(find.byType(VideoPlayer))).platform;
       await tester.pumpWidget(const SizedBox());
       if (platform == TargetPlatform.iOS) {
-        expect(androidPlayerActive, isEmpty);
+        expect(androidCalls, isEmpty);
         expect(orientations, [
           [
             'DeviceOrientation.portraitUp',
@@ -794,10 +793,16 @@ void main() {
         expect(systemUi.first, isEmpty);
         expect(systemUi.last, ['SystemUiOverlay.top', 'SystemUiOverlay.bottom']);
       } else {
-        expect(androidPlayerActive, [true, false]);
+        expect(androidCalls, [
+          ('setElrcPlayerActive', true),
+          ('setElrcFullscreen', true),
+          ('setElrcFullscreen', false),
+          ('setElrcFullscreen', true),
+          ('setElrcFullscreen', false),
+          ('setElrcPlayerActive', false),
+        ]);
         expect(orientations, isEmpty);
-        expect(systemUi.first, 'SystemUiMode.immersiveSticky');
-        expect(systemUi.last, 'SystemUiMode.edgeToEdge');
+        expect(systemUi, isEmpty);
       }
     },
     variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}),

@@ -49,6 +49,10 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
   bool _fullscreen = false;
   bool _phone = false;
   Orientation? _orientation;
+  // On a landscape phone a separate two-line heading can leave no room for
+  // the video after manually leaving fullscreen, especially with large text.
+  bool get _lessonInAppBar => _phone && _orientation == Orientation.landscape;
+  String get _appBarTitle => _lessonInAppBar ? widget.lessonTitle : widget.courseName;
   bool _controlsVisible = true;
   Timer? _hideTimer;
   bool _controlling = false;
@@ -523,7 +527,7 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
             : Scaffold(
                 appBar: isIos()
                     ? IosNativeNavigationBar(
-                        title: widget.courseName,
+                        title: _appBarTitle,
                         leadingItems: const [
                           IosNativeNavigationBarItem(
                             id: 'back',
@@ -535,21 +539,22 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
                       )
                     : AppBar(
                         leading: BackButton(onPressed: _close),
-                        title: Text(widget.courseName),
+                        title: Text(_appBarTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
                       ),
                 body: SafeArea(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                        child: Text(
-                          widget.lessonTitle,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleMedium,
+                      if (!_lessonInAppBar)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                          child: Text(
+                            widget.lessonTitle,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
                         ),
-                      ),
                       if (widget.sources.length > 1)
                         SingleChildScrollView(
                           scrollDirection: Axis.horizontal,

@@ -673,6 +673,79 @@ void main() {
     variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}),
   );
 
+  testWidgets(
+    'leaving fullscreen on a short landscape phone keeps camera and playback controls usable',
+    (tester) async {
+      final player = _VideoPlayer();
+      final previous = VideoPlayerPlatform.instance;
+      VideoPlayerPlatform.instance = player;
+      addTearDown(() => VideoPlayerPlatform.instance = previous);
+      tester.view.devicePixelRatio = 1;
+      tester.view.display.size = const Size(320, 568);
+      tester.view.physicalSize = const Size(568, 320);
+      tester.view.padding = const FakeViewPadding(top: 24, bottom: 16);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.view.display.resetSize);
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final orientations = <Object?>[];
+      final systemUi = <Object?>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'SystemChrome.setPreferredOrientations') {
+          orientations.add(call.arguments);
+        }
+        if (call.method.startsWith('SystemChrome.setEnabledSystemUI')) {
+          systemUi.add(call.arguments);
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ElrcPlayerPage(
+            logger: DebugLogger(),
+            courseName: 'Networks',
+            lessonTitle: 'Week 1 — Introduction to computer networks and network protocols',
+            sources: [
+              ElrcSource('Main', Uri.parse('https://example.com/1.mp4')),
+              ElrcSource('Slides', Uri.parse('https://example.com/2.mp4')),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('退出全屏'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(find.byType(VideoPlayer)).height, greaterThan(0));
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Slides'));
+      await tester.pumpAndSettle();
+      expect(player.sources, hasLength(2));
+      await tester.tap(find.byTooltip('全屏'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('退出全屏'), findsOneWidget);
+      final platform = Theme.of(tester.element(find.byType(VideoPlayer))).platform;
+      await tester.pumpWidget(const SizedBox());
+      if (platform == TargetPlatform.iOS) {
+        expect(orientations, [
+          [
+            'DeviceOrientation.portraitUp',
+            'DeviceOrientation.landscapeLeft',
+            'DeviceOrientation.landscapeRight',
+          ],
+          ['DeviceOrientation.portraitUp'],
+        ]);
+        expect(systemUi.first, isEmpty);
+        expect(systemUi.last, ['SystemUiOverlay.top', 'SystemUiOverlay.bottom']);
+      } else {
+        expect(orientations, isEmpty);
+        expect(systemUi.first, 'SystemUiMode.immersiveSticky');
+        expect(systemUi.last, 'SystemUiMode.edgeToEdge');
+      }
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}),
+  );
+
   testWidgets('failed controls keep the recording and its last confirmed position', (tester) async {
     final player = _VideoPlayer()..failNextPlay = true;
     final previousPlatform = VideoPlayerPlatform.instance;

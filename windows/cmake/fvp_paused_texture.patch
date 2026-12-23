@@ -164,8 +164,16 @@
      auto sp = it->second;
 -    return sp->seek(pos, mdk::SeekFlag(seekFlags), [=](int64_t position){
 +    const auto previewCompletion = sp->pausedSeekPreview->begin(pos, seekFlags);
-+    return sp->seek(pos, mdk::SeekFlag(seekFlags), [=](int64_t position){
++    const bool accepted = sp->seek(pos, mdk::SeekFlag(seekFlags), [=](int64_t position){
 +        if (previewCompletion) previewCompletion(position);
          Dart_CObject t{
              .type = Dart_CObject_kInt64,
              .value = {
+@@ -660,5 +711,7 @@
+             return false;
+         }
+         return true;
+     });
++    if (!accepted && previewCompletion) previewCompletion(-1);
++    return accepted;
+ }

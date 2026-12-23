@@ -50,6 +50,33 @@ void latestSeekWins() {
     require(frames.size() == 1 && frames.front() == 10.05, "an outdated seek was displayed");
 }
 
+void cancelledFollowupKeepsAcceptedSeek() {
+    mdk::Player player;
+    FvpPausedSeekPreview preview(player);
+    preview.setTextureReady(true, 1);
+    const auto accepted = preview.begin(2000, fromStart);
+    const auto cancelled = preview.begin(3000, fromStart);
+    cancelled(-2);
+    player.emitFrame(2.0);
+    accepted(2000);
+    require(player.waitForFrames(1, 1s), "a cancelled seek discarded the accepted preview");
+    require(player.frames().front() == 2.0, "wrong frame after cancelled seek");
+}
+
+void rejectedFollowupRestoresPendingFrame() {
+    mdk::Player player;
+    FvpPausedSeekPreview preview(player);
+    preview.setTextureReady(true, 1);
+    const auto first = preview.begin(4000, fromStart);
+    player.emitFrame(4.0);
+    const auto second = preview.begin(5000, fromStart);
+    first(4000);
+    require(!player.waitForFrames(1, 100ms), "preview shown before newer seek settled");
+    second(-2);
+    require(player.waitForFrames(1, 1s), "accepted frame was not restored");
+    require(player.frames().front() == 4.0, "wrong restored frame");
+}
+
 void laterFrameWinsEvenWhenOldFrameIsCloser() {
     mdk::Player player;
     FvpPausedSeekPreview preview(player);
@@ -159,6 +186,8 @@ void textureReleaseCancelsPendingFrame() {
 int main() {
     frameAfterTimestampGap();
     latestSeekWins();
+    cancelledFollowupKeepsAcceptedSeek();
+    rejectedFollowupRestoresPendingFrame();
     laterFrameWinsEvenWhenOldFrameIsCloser();
     resultBeforeFrame();
     nonzeroMediaStart();

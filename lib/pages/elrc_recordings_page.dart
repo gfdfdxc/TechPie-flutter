@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../services/auth_service.dart';
@@ -15,6 +16,7 @@ import '../services/usage_telemetry.dart';
 import '../theme/theme.dart';
 import '../utils/platform.dart';
 import '../widgets/adaptive_button.dart';
+import '../widgets/adaptive_feedback.dart';
 import '../widgets/adaptive_navigation_scaffold.dart';
 import '../widgets/adaptive_page_navigation.dart';
 import '../widgets/app_shell/app_shell_metrics.dart';
@@ -211,6 +213,7 @@ class _ElrcRecordingsPageState extends State<ElrcRecordingsPage> with WidgetsBin
     final client = ElrcClient(controller);
     try {
       await _writeCampusSession(controller);
+      await checkElrcWebViewRuntime(controller);
       if (!mounted || !_authorized || generation != _bindingOwner) {
         client.dispose();
         await disposeElrcWebView(controller);
@@ -453,6 +456,11 @@ class _ElrcRecordingsPageState extends State<ElrcRecordingsPage> with WidgetsBin
     if (_linuxLoginOpen) return;
     final controller = _controller;
     if (controller == null) {
+      if (_starting || !_authorized) return;
+      setState(() {
+        _starting = true;
+        _error = null;
+      });
       await _prepare();
       return;
     }
@@ -796,6 +804,20 @@ class _ElrcRecordingsPageState extends State<ElrcRecordingsPage> with WidgetsBin
         ),
       );
 
+  Future<void> _openInBrowser() async {
+    try {
+      if (await launchUrl(_reviewUri, mode: LaunchMode.externalApplication)) return;
+    } on Exception catch (error) {
+      _trace('could not launch the browser: ${error.runtimeType}');
+    }
+    if (!mounted) return;
+    showAdaptiveFeedback(
+      context: context,
+      message: '无法启动浏览器，请重试',
+      style: AdaptiveFeedbackStyle.error,
+    );
+  }
+
   Widget _content(TpColors colors) {
     if (!_supportsEmbeddedPlayback) {
       return _stateCard(
@@ -805,18 +827,32 @@ class _ElrcRecordingsPageState extends State<ElrcRecordingsPage> with WidgetsBin
       );
     }
     if (_error != null && _courses == null && !_webVisible) {
+      final windowsFallback = _authorized && _controller == null &&
+          !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
       return _stateCard(
         colors,
         icon: TpIcons.info,
         title: _error!,
-        action: AdaptiveButton(
-          onPressed: _busy ? null : _retryCourses,
-          icon: TpIcons.refresh,
-          sfSymbol: 'arrow.clockwise',
-          label: '重新加载',
-          role: AdaptiveButtonRole.prominent,
-          height: 44,
-          width: 200,
+        subtitle: windowsFallback ? '请检查 WebView2 运行时，或通过浏览器观看录播。' : null,
+        action: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AdaptiveButton(
+              onPressed: _busy ? null : _retryCourses,
+              icon: TpIcons.refresh,
+              sfSymbol: 'arrow.clockwise',
+              label: '重新加载',
+              role: AdaptiveButtonRole.prominent,
+              height: 44,
+              width: 200,
+            ),
+            if (windowsFallback)
+              TextButton.icon(
+                onPressed: _openInBrowser,
+                icon: const Icon(TpIcons.externalLink),
+                label: const Text('前往课程录播网站'),
+              ),
+          ],
         ),
       );
     }

@@ -19,7 +19,7 @@ const _recordingsOrigin = 'https://elrc.shanghaitech.edu.cn';
 const _mediaChannel = MethodChannel('techpie/elrc_media');
 const _linuxAuthChannel = MethodChannel('techpie/uni_auth');
 String? _windowsSessionOwner;
-Future<void> _windowsSessionWrites = Future.value();
+Future<void>? _windowsSessionWrites;
 String? _linuxSessionOwner;
 Future<void>? _linuxSessionWrites;
 
@@ -146,7 +146,7 @@ void prepareWindowsElrcSession(
 }) {
   final backingController = controller.platform as _WindowsController;
   backingController.prepareSession = (webView) {
-    final operation = _windowsSessionWrites.then((_) async {
+    final operation = (_windowsSessionWrites ?? Future<void>.value()).then((_) async {
       if (!isCurrent()) return false;
       if (_windowsSessionOwner != owner) {
         for (final origin in [_idsOrigin, _recordingsOrigin]) {
@@ -184,7 +184,13 @@ void prepareWindowsElrcSession(
     });
     // Each view must see its own account's cookies even if a previous view
     // closes while a native cookie-store operation is still in flight.
-    _windowsSessionWrites = operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    final pending = operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    _windowsSessionWrites = pending;
+    unawaited(
+      pending.then((_) {
+        if (identical(_windowsSessionWrites, pending)) _windowsSessionWrites = null;
+      }),
+    );
     return operation;
   };
 }
@@ -201,13 +207,22 @@ WebViewController createElrcWebViewController() {
 bool isDesktopElrcWebView(WebViewController controller) =>
     controller.platform is _DesktopController || controller.platform is _WindowsController;
 
+Future<void> checkElrcWebViewRuntime(WebViewController controller) async {
+  if (controller.platform is! _WindowsController) return;
+  // Without WebView2 the plugin cannot create a native view, so it never
+  // calls onWebViewCreated. Check before mounting the platform widget.
+  final version =
+      await windows.WebViewEnvironment.getAvailableVersion().timeout(const Duration(seconds: 10));
+  if (version == null || version.isEmpty) throw StateError('WebView2 is unavailable');
+}
+
 Widget buildElrcWebView(WebViewController controller) {
   final backingController = controller.platform;
   if (backingController is _DesktopController) {
     return desktop.WebViewWidget(controller: backingController.webView);
   }
   if (backingController is _WindowsController) {
-    return backingController.buildWebView();
+    return backingController.view;
   }
   return WebViewWidget(controller: controller);
 }
@@ -216,6 +231,8 @@ Future<void> disposeElrcWebView(WebViewController? controller) async {
   final backingController = controller?.platform;
   if (backingController is _DesktopController) {
     await backingController.webView.dispose();
+  } else if (backingController is _WindowsController) {
+    backingController.dispose();
   }
 }
 
@@ -292,9 +309,19 @@ class _WindowsController extends platform.PlatformWebViewController {
   final _channels = <String, platform.JavaScriptChannelParams>{};
   _DesktopNavigationDelegate? _delegate;
   windows.InAppWebViewController? _webView;
-  windows.URLRequest? _pendingRequest;
+  final _ready = Completer<windows.InAppWebViewController?>();
+  bool _disposed = false;
   Future<bool> Function(windows.InAppWebViewController)? prepareSession;
   bool _javaScriptEnabled = true;
+
+  void dispose() {
+    _disposed = true;
+    if (!_ready.isCompleted) _ready.complete(null);
+    prepareSession = null;
+    _delegate = null;
+    _webView = null;
+    _channels.clear();
+  }
 
   @override
   Future<void> setJavaScriptMode(JavaScriptMode mode) async {
@@ -315,25 +342,16 @@ class _WindowsController extends platform.PlatformWebViewController {
 
   @override
   Future<void> loadRequest(platform.LoadRequestParams params) async {
+    final webView = await _ready.future.timeout(const Duration(seconds: 20));
+    if (webView == null || _disposed) return;
     final request = windows.URLRequest(
       url: windows.WebUri(params.uri.toString()),
       method: params.method.name.toUpperCase(),
       headers: params.headers,
       body: params.body,
     );
-    if (_webView case final webView?) {
-      await _load(webView, request);
-    } else {
-      _pendingRequest = request;
-    }
-  }
-
-  Future<void> _load(
-    windows.InAppWebViewController webView,
-    windows.URLRequest request,
-  ) async {
     if (prepareSession case final prepare?) {
-      if (!await prepare(webView)) return;
+      if (!await prepare(webView) || _disposed) return;
       prepareSession = null;
     }
     await webView.loadUrl(urlRequest: request);
@@ -350,7 +368,11 @@ class _WindowsController extends platform.PlatformWebViewController {
     return result ?? '';
   }
 
-  Widget buildWebView() => windows.InAppWebView(
+  // The plugin owns its native controller on the widget wrapper. Keep the
+  // original wrapper through page rebuilds so dispose reaches that controller.
+  late final Widget view = _buildView();
+
+  Widget _buildView() => windows.InAppWebView(
         key: ObjectKey(this),
         initialSettings: windows.InAppWebViewSettings(
           javaScriptEnabled: _javaScriptEnabled,
@@ -369,7 +391,8 @@ window[${jsonEncode(name)}] = {
 ''',
             ),
         ]),
-        onWebViewCreated: (webView) async {
+        onWebViewCreated: (webView) {
+          if (_disposed || _ready.isCompleted) return;
           _webView = webView;
           for (final params in _channels.values) {
             webView.addJavaScriptHandler(
@@ -382,21 +405,7 @@ window[${jsonEncode(name)}] = {
               },
             );
           }
-          if (_pendingRequest case final request?) {
-            _pendingRequest = null;
-            try {
-              await _load(webView, request);
-            } on Exception {
-              _delegate?._onWebResourceError(
-                WebResourceError(
-                  errorCode: -1,
-                  description: 'ELRC WebView initialization failed',
-                  isForMainFrame: true,
-                  url: request.url.toString(),
-                ),
-              );
-            }
-          }
+          _ready.complete(webView);
         },
         shouldOverrideUrlLoading: (_, action) async {
           if (!action.isForMainFrame) {

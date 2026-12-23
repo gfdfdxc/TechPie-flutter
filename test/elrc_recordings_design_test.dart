@@ -322,9 +322,18 @@ void main() {
       write.complete();
       await tester.pump();
       expect(controller.request.url.toString(), _portal);
+      view.params.onLoadStart!(
+        view.controllerFromPlatform<windows.InAppWebViewController>(
+          controller,
+        ),
+        windows.WebUri(_portal),
+      );
+      await tester.pump();
+      expect(browser.view, same(view));
 
       auth.idsNode.setAccount(null);
       await tester.pump();
+      expect(view.disposed, isTrue);
       final unboundView = browser.view;
       final unboundController = _WindowsMediaController();
       unboundView.params.onWebViewCreated!(
@@ -363,6 +372,49 @@ void main() {
       expect(find.text('正在连接课程录播…'), findsNothing);
       expect(find.text('ELRC 页面加载失败'), findsOneWidget);
       expect(find.text('重新加载'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows can retry when WebView2 is missing or its native view never starts',
+    (tester) async {
+      final browser = _WindowsBrowser()..environment.version = null;
+      final previousPlatform = windows.InAppWebViewPlatform.instance;
+      windows.InAppWebViewPlatform.instance = browser;
+      if (previousPlatform != null) {
+        addTearDown(() => windows.InAppWebViewPlatform.instance = previousPlatform);
+      }
+      await _pumpRecordingsPage(tester);
+      await tester.pump();
+      expect(find.text('前往课程录播网站'), findsOneWidget);
+      expect(find.byType(windows.InAppWebView, skipOffstage: false), findsNothing);
+      browser.environment.version = '125.0.0.0';
+      await tester.tap(find.text('重新加载'));
+      await tester.pump();
+      await tester.pump();
+      final stale = browser.view;
+      expect(find.text('正在连接课程录播…'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 21));
+      await tester.pump();
+      expect(find.text('前往课程录播网站'), findsOneWidget);
+      expect(stale.disposed, isTrue);
+      await tester.tap(find.text('重新加载'));
+      await tester.pump();
+      await tester.pump();
+      final live = browser.view;
+      expect(live, isNot(same(stale)));
+      final controller = _WindowsMediaController();
+      stale.params.onWebViewCreated!(
+        stale.controllerFromPlatform<windows.InAppWebViewController>(controller),
+      );
+      await tester.pump();
+      expect(controller.hasRequest, isFalse);
+      live.params.onWebViewCreated!(
+        live.controllerFromPlatform<windows.InAppWebViewController>(controller),
+      );
+      await tester.pump();
+      expect(controller.request.url.toString(), _portal);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
@@ -1056,6 +1108,10 @@ class _SignedInAuth extends AuthService {
 
 class _WindowsBrowser extends windows.InAppWebViewPlatform {
   late _WindowsMediaWidget view;
+  final environment = _WindowsEnvironment();
+
+  @override
+  windows.PlatformWebViewEnvironment createPlatformWebViewEnvironmentStatic() => environment;
 
   @override
   windows.PlatformInAppWebViewWidget createPlatformInAppWebViewWidget(
@@ -1064,8 +1120,22 @@ class _WindowsBrowser extends windows.InAppWebViewPlatform {
       view = _WindowsMediaWidget(params);
 }
 
+class _WindowsEnvironment extends windows.PlatformWebViewEnvironment {
+  _WindowsEnvironment()
+      : super.implementation(const windows.PlatformWebViewEnvironmentCreationParams());
+
+  String? version = '125.0.0.0';
+
+  @override
+  Future<String?> getAvailableVersion({String? browserExecutableFolder}) async => version;
+
+  @override
+  Future<void> dispose() async {}
+}
+
 class _WindowsMediaWidget extends windows.PlatformInAppWebViewWidget {
   _WindowsMediaWidget(super.params) : super.implementation();
+  bool disposed = false;
 
   @override
   Widget build(BuildContext context) => const SizedBox.expand();
@@ -1075,7 +1145,7 @@ class _WindowsMediaWidget extends windows.PlatformInAppWebViewWidget {
       params.controllerFromPlatform!(controller) as T;
 
   @override
-  void dispose() {}
+  void dispose() => disposed = true;
 }
 
 class _WindowsMediaController extends windows.PlatformInAppWebViewController {

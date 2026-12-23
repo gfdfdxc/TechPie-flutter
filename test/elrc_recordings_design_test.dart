@@ -674,6 +674,53 @@ void main() {
   );
 
   testWidgets(
+    'a narrow tablet window does not trigger phone rotation or automatic fullscreen',
+    (tester) async {
+      final previous = VideoPlayerPlatform.instance;
+      VideoPlayerPlatform.instance = _VideoPlayer();
+      addTearDown(() => VideoPlayerPlatform.instance = previous);
+      tester.view.devicePixelRatio = 1;
+      tester.view.display.size = const Size(1280, 800);
+      tester.view.physicalSize = const Size(390, 700);
+      addTearDown(tester.view.display.resetSize);
+      addTearDown(tester.view.reset);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const android = MethodChannel('techpie/platform');
+      final requests = <String>[];
+      for (final channel in [android, SystemChannels.platform]) {
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'setElrcPlayerActive' ||
+              call.method == 'SystemChrome.setPreferredOrientations') {
+            requests.add(call.method);
+          }
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      }
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ElrcPlayerPage(
+            logger: DebugLogger(),
+            courseName: 'Networks',
+            lessonTitle: 'Week 1',
+            sources: [ElrcSource('Main', Uri.parse('https://example.com/1.mp4'))],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(700, 390);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('全屏'), findsOneWidget);
+      await tester.tap(find.byTooltip('全屏'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('退出全屏'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      expect(requests, isEmpty);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}),
+  );
+
+  testWidgets(
     'leaving fullscreen on a short landscape phone keeps camera and playback controls usable',
     (tester) async {
       final player = _VideoPlayer();
@@ -690,7 +737,15 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       final orientations = <Object?>[];
       final systemUi = <Object?>[];
+      final androidPlayerActive = <Object?>[];
+      const androidChannel = MethodChannel('techpie/platform');
       final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(androidChannel, (call) async {
+        expect(call.method, 'setElrcPlayerActive');
+        androidPlayerActive.add(call.arguments);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(androidChannel, null));
       messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
         if (call.method == 'SystemChrome.setPreferredOrientations') {
           orientations.add(call.arguments);
@@ -727,6 +782,7 @@ void main() {
       final platform = Theme.of(tester.element(find.byType(VideoPlayer))).platform;
       await tester.pumpWidget(const SizedBox());
       if (platform == TargetPlatform.iOS) {
+        expect(androidPlayerActive, isEmpty);
         expect(orientations, [
           [
             'DeviceOrientation.portraitUp',
@@ -738,6 +794,7 @@ void main() {
         expect(systemUi.first, isEmpty);
         expect(systemUi.last, ['SystemUiOverlay.top', 'SystemUiOverlay.bottom']);
       } else {
+        expect(androidPlayerActive, [true, false]);
         expect(orientations, isEmpty);
         expect(systemUi.first, 'SystemUiMode.immersiveSticky');
         expect(systemUi.last, 'SystemUiMode.edgeToEdge');

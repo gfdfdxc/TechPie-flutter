@@ -65,22 +65,35 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final orientation = MediaQuery.orientationOf(context);
-    if (_orientation == null) {
-      _phone = isPhoneDisplay(View.of(context));
-      if (_phone && isIos()) {
-        unawaited(
-          SystemChrome.setPreferredOrientations([
-            DeviceOrientation.portraitUp,
-            DeviceOrientation.landscapeLeft,
-            DeviceOrientation.landscapeRight,
-          ]),
-        );
-      }
+    final phone = isPhoneDisplay(View.of(context));
+    if (!_closing && _phone != phone) {
+      _phone = phone;
+      unawaited(_configurePlayerRotation(phone));
     }
     if (_phone && !_closing && _error == null && orientation != _orientation) {
       _setFullscreen(orientation == Orientation.landscape);
     }
     _orientation = orientation;
+  }
+
+  Future<void> _configurePlayerRotation(bool active) async {
+    try {
+      if (isAndroid()) {
+        // MainActivity also reapplies its phone orientation policy on each
+        // configuration change, so it needs the entire player route lifetime.
+        await const MethodChannel('techpie/platform')
+            .invokeMethod<void>('setElrcPlayerActive', active);
+      } else if (isIos() || isOhos()) {
+        await SystemChrome.setPreferredOrientations([
+          if (active || isIos()) DeviceOrientation.portraitUp,
+          if (active) ...[DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight],
+        ]);
+      }
+    } on MissingPluginException {
+      // Manual fullscreen remains available with an older host.
+    } on PlatformException {
+      _trace('屏幕旋转', '系统未能切换屏幕方向');
+    }
   }
 
   Future<void> _updateSystemUi(bool enabled) async {
@@ -340,9 +353,7 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
     if (isMacOs() || isLinux()) _window.setMethodCallHandler(null);
     _hideTimer?.cancel();
     if (_fullscreen) unawaited(_updateSystemUi(false));
-    if (_phone && isIos()) {
-      unawaited(SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]));
-    }
+    if (_phone) unawaited(_configurePlayerRotation(false));
     _creation?.cancel();
     final controller = _controller;
     _controller = null;

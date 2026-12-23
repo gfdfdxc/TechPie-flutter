@@ -38,6 +38,7 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val apkUpdate by lazy { ApkUpdateBridge(this) }
+    private var elrcPlayerActive = false
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -57,10 +58,12 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun applyResponsiveOrientation(config: Configuration) {
-        val target = if (config.smallestScreenWidthDp < 600) {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        // Keep the player's rotation policy when the rotation itself triggers
+        // onConfigurationChanged. Other phone pages stay portrait-only.
+        val target = when {
+            config.smallestScreenWidthDp >= 600 -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            elrcPlayerActive -> ActivityInfo.SCREEN_ORIENTATION_USER
+            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
         if (requestedOrientation != target) {
             requestedOrientation = target
@@ -114,6 +117,11 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "shareFile" -> handleShareCampusFile(call, result)
+                "setElrcPlayerActive" -> {
+                    elrcPlayerActive = call.arguments == true
+                    applyResponsiveOrientation(resources.configuration)
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }

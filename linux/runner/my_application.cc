@@ -19,7 +19,8 @@ struct _MyApplication {
   FlMethodChannel* deadline_channel;
   FlMethodChannel* elrc_media_channel;
   FlMethodChannel* player_channel;
-  gboolean player_fullscreen;
+  gboolean player_active;
+  gboolean player_owns_fullscreen;
   gboolean pending_deadlines;
   UniAuthWindow* uni_auth_window;
 };
@@ -345,6 +346,23 @@ static void my_application_activate(GApplication* application) {
   self->player_channel = fl_method_channel_new(
       fl_engine_get_binary_messenger(fl_view_get_engine(view)),
       "techpie/player_fullscreen", FL_METHOD_CODEC(codec));
+  self->player_active = FALSE;
+  self->player_owns_fullscreen = FALSE;
+  // A window manager shortcut can exit fullscreen without sending Flutter an
+  // Escape key. Restore the inline player in that case as well.
+  g_signal_connect_object(
+      window, "window-state-event",
+      G_CALLBACK(+[](GtkWidget*, GdkEventWindowState* event, gpointer data) -> gboolean {
+        auto* app = MY_APPLICATION(data);
+        if ((event->changed_mask & GDK_WINDOW_STATE_FULLSCREEN) &&
+            !(event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) && app->player_active) {
+          app->player_active = FALSE;
+          app->player_owns_fullscreen = FALSE;
+          fl_method_channel_invoke_method(app->player_channel, "exited", nullptr,
+                                          nullptr, nullptr, nullptr);
+        }
+        return FALSE;
+      }), self, G_CONNECT_DEFAULT);
   fl_method_channel_set_method_call_handler(
       self->player_channel,
       [](FlMethodChannel*, FlMethodCall* call, gpointer data) {
@@ -352,14 +370,19 @@ static void my_application_activate(GApplication* application) {
         auto* host = gtk_application_get_active_window(GTK_APPLICATION(app));
         const auto* method = fl_method_call_get_name(call);
         if (host && g_str_equal(method, "enter")) {
+          app->player_active = TRUE;
           auto* surface = gtk_widget_get_window(GTK_WIDGET(host));
           if (surface && !(gdk_window_get_state(surface) & GDK_WINDOW_STATE_FULLSCREEN)) {
-            app->player_fullscreen = TRUE;
+            app->player_owns_fullscreen = TRUE;
             gtk_window_fullscreen(host);
           }
-        } else if (host && g_str_equal(method, "exit") && app->player_fullscreen) {
-          app->player_fullscreen = FALSE;
-          gtk_window_unfullscreen(host);
+        } else if (g_str_equal(method, "exit")) {
+          app->player_active = FALSE;
+          if (host && app->player_owns_fullscreen) gtk_window_unfullscreen(host);
+          app->player_owns_fullscreen = FALSE;
+        } else {
+          fl_method_call_respond_not_implemented(call, nullptr);
+          return;
         }
         fl_method_call_respond_success(call, nullptr, nullptr);
       }, self, nullptr);

@@ -137,7 +137,7 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
   void initState() {
     super.initState();
     _logger = widget.logger;
-    if (isMacOs()) {
+    if (isMacOs() || isLinux()) {
       _window.setMethodCallHandler((call) async {
         if (call.method == 'exited' && mounted) _setFullscreen(false);
       });
@@ -333,7 +333,7 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
 
   @override
   void dispose() {
-    if (isMacOs()) _window.setMethodCallHandler(null);
+    if (isMacOs() || isLinux()) _window.setMethodCallHandler(null);
     _hideTimer?.cancel();
     if (_fullscreen) unawaited(_updateSystemUi(false));
     if (_phone && isIos()) {
@@ -356,42 +356,54 @@ class _ElrcPlayerPageState extends State<ElrcPlayerPage> {
   }
 
   Widget _playbackControls(VideoPlayerController controller) {
-    return ValueListenableBuilder<VideoPlayerValue>(
-      valueListenable: controller,
-      builder: (context, value, _) {
-        final duration = value.duration.inMilliseconds.toDouble();
-        final position = _scrubbingMilliseconds ?? value.position.inMilliseconds.toDouble();
-        return Row(
-          children: [
-            IconButton(
-              tooltip: value.isPlaying ? '暂停' : '播放',
-              onPressed: _controlling
-                  ? null
-                  : () => unawaited(
-                        _runControl(
-                          controller,
-                          value.isPlaying ? '暂停' : '播放',
-                          value.isPlaying ? controller.pause : controller.play,
-                        ),
-                      ),
-              icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
-            ),
-            Text(_formatTime(Duration(milliseconds: position.round()))),
-            Expanded(
-              child: Slider(
-                value: position.clamp(0.0, duration).toDouble(),
-                max: duration,
-                onChanged: duration == 0 || _controlling
-                    ? null
-                    : (position) {
-                        setState(() => _scrubbingMilliseconds = position);
-                      },
-                onChangeEnd: (position) => unawaited(_seek(controller, position)),
-              ),
-            ),
-            Text(_formatTime(value.duration)),
-            _fullscreenButton(),
-          ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Reserve both touch targets and a usable track even with long
+        // recordings or a large system font on a narrow phone.
+        final labelWidth =
+            ((constraints.maxWidth - 4 * kMinInteractiveDimension) / 2).clamp(0.0, double.infinity);
+        Widget timeLabel(Duration time) => ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: labelWidth),
+              child: FittedBox(fit: BoxFit.scaleDown, child: Text(_formatTime(time))),
+            );
+        return ValueListenableBuilder<VideoPlayerValue>(
+          valueListenable: controller,
+          builder: (context, value, _) {
+            final duration = value.duration.inMilliseconds.toDouble();
+            final position = _scrubbingMilliseconds ?? value.position.inMilliseconds.toDouble();
+            return Row(
+              children: [
+                IconButton(
+                  tooltip: value.isPlaying ? '暂停' : '播放',
+                  onPressed: _controlling
+                      ? null
+                      : () => unawaited(
+                            _runControl(
+                              controller,
+                              value.isPlaying ? '暂停' : '播放',
+                              value.isPlaying ? controller.pause : controller.play,
+                            ),
+                          ),
+                  icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
+                ),
+                timeLabel(Duration(milliseconds: position.round())),
+                Expanded(
+                  child: Slider(
+                    value: position.clamp(0.0, duration).toDouble(),
+                    max: duration,
+                    onChanged: duration == 0 || _controlling
+                        ? null
+                        : (position) {
+                            setState(() => _scrubbingMilliseconds = position);
+                          },
+                    onChangeEnd: (position) => unawaited(_seek(controller, position)),
+                  ),
+                ),
+                timeLabel(value.duration),
+                _fullscreenButton(),
+              ],
+            );
+          },
         );
       },
     );

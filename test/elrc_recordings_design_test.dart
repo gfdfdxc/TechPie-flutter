@@ -552,10 +552,31 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byTooltip('播放'), findsOneWidget);
       expect(calls, ['enter', 'exit', 'enter', 'exit']);
+      if (Theme.of(tester.element(find.byType(VideoPlayer))).platform != TargetPlatform.windows) {
+        await tester.tap(find.byTooltip('全屏'));
+        await tester.pumpAndSettle();
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          channel.name,
+          channel.codec.encodeMethodCall(const MethodCall('exited')),
+          null,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Week 1'), findsOneWidget);
+        expect(find.byTooltip('播放'), findsOneWidget);
+      }
+      await tester.tap(find.byTooltip('全屏'));
+      await tester.pumpAndSettle();
       expect(player.sources, hasLength(1));
       expect(player.disposed, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      expect(calls.last, 'exit');
+      expect(player.disposed, [0]);
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.linux,
+      TargetPlatform.macOS,
+    }),
   );
 
   testWidgets(
@@ -621,8 +642,12 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byTooltip('全屏'), findsOneWidget);
+      tester.widget<Slider>(find.byType(Slider)).onChanged!(35000);
+      await tester.pump();
+      expect(find.text('00:35'), findsOneWidget);
       tester.view.physicalSize = const Size(844, 390);
       await tester.pumpAndSettle();
+      expect(find.text('00:35'), findsNothing);
       await tester.tap(find.byTooltip('退出全屏'));
       await tester.pumpAndSettle();
       expect(find.text('Week 1'), findsOneWidget);
@@ -635,6 +660,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Week 1'), findsOneWidget);
       expect(player.sources, hasLength(1));
+      tester.view.physicalSize = const Size(320, 568);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(find.byType(Slider)).width, greaterThanOrEqualTo(96));
+      await tester.tap(find.byTooltip('全屏'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(find.byType(Slider)).width, greaterThanOrEqualTo(96));
       await tester.pumpWidget(const SizedBox());
     },
     variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}),

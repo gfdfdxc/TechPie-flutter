@@ -60,7 +60,11 @@ class ElrcMediaRelay {
   }
 
   static http.Client _upstreamFor(Uri referer) {
-    if (Platform.isMacOS) return ElrcMacosHttpClient();
+    // Foundation uses system proxy settings. For a proxy configured inside
+    // TechPie, let its HttpClient override route the media request too.
+    if (Platform.isMacOS && resolveAppProxy(referer) == 'DIRECT') {
+      return ElrcMacosHttpClient();
+    }
     if (Platform.isWindows) {
       final directive = resolveAppProxy(referer);
       if (directive == 'DIRECT') return ElrcWindowsHttpClient();

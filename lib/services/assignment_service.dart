@@ -329,6 +329,7 @@ class AssignmentService extends ChangeNotifier {
   }
 
   bool _autoRefetchEnabled = false;
+  bool _startupSourcesChanged = false;
   _ExamSelection? _lastRefetchedExamSelection;
 
   /// Allow auto-refetch on auth/binding changes. Call after the first
@@ -336,6 +337,11 @@ class AssignmentService extends ChangeNotifier {
   void enableAutoRefetch() {
     _autoRefetchEnabled = true;
     _lastRefetchedExamSelection = _examSelection;
+    // Cloud restore can change bindings during or after the initial fetch,
+    // while listener-triggered refreshes are still disabled.
+    if (_startupSourcesChanged && !_signedOut && _configuredSources.isNotEmpty) {
+      unawaited(fetchAssignments());
+    }
   }
 
   /// Queue a refetch during an active sync only when the identity changes.
@@ -358,6 +364,7 @@ class AssignmentService extends ChangeNotifier {
           guestSources: !wasSignedIn && primary != null ? previousHiddenSources : null,
         );
         _identityEpoch++;
+        if (!_autoRefetchEnabled) _startupSourcesChanged = true;
         if (primaryChanged) {
           _signedOut = wasSignedIn && primary == null;
         }
@@ -1278,6 +1285,7 @@ class AssignmentService extends ChangeNotifier {
     _loading = true;
     _error = null;
     if (platform == null) {
+      _startupSourcesChanged = false;
       _platformErrors.clear();
     } else {
       _platformErrors.remove(platform);

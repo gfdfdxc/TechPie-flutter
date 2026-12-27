@@ -312,6 +312,86 @@ void main() {
     expect(await partial.service.fetchAssignments(), AssignmentRefreshOutcome.partiallySucceeded);
   });
 
+  for (final duringFetch in [false, true]) {
+    test('boot fetches restored bindings once (during first fetch: $duringFetch)', () async {
+      final pending = Completer<http.Response>();
+      final requested = Completer<void>();
+      final tokens = <String>[];
+      final fixture = await _identityFixture(
+        (_, body) {
+          final token = body['token'] as String;
+          tokens.add(token);
+          if (token == 'old-token') {
+            requested.complete();
+            return pending.future;
+          }
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': [
+                _assignmentJson(id: 'restored', platform: 'gradescope', due: DateTime.utc(2027)),
+              ],
+            }),
+            200,
+          );
+        },
+        bound: duringFetch,
+        cached: const [],
+      );
+
+      final service = fixture.service;
+      final first = service.fetchAssignments();
+      if (duringFetch) {
+        await requested.future;
+      } else {
+        expect(await first, AssignmentRefreshOutcome.noSources);
+      }
+      await fixture.thirdParty.applySyncMerge([_gradescopeAccount('new', 'new-token')], {});
+      if (duringFetch) {
+        pending.complete(http.Response('{"success":true,"data":[]}', 200));
+        await first;
+      }
+      service.enableAutoRefetch();
+      await Future<void>.delayed(Duration.zero);
+      expect(tokens, [if (duringFetch) 'old-token', 'new-token']);
+      expect(service.visibleAssignments.single.id, 'restored');
+      expect(fixture.storage.loadCachedAssignments().single['id'], 'restored');
+    });
+  }
+
+  test('boot does not repeat a refresh that already covered restored bindings', () async {
+    var requests = 0;
+    final fixture = await _identityFixture(
+      (_, __) {
+        requests++;
+        return http.Response('{"success":true,"data":[]}', 200);
+      },
+      bound: false,
+    );
+    await fixture.thirdParty.applySyncMerge([_gradescopeAccount('new', 'new-token')], {});
+    await fixture.service.fetchAssignments();
+    fixture.service.enableAutoRefetch();
+    await Future<void>.delayed(Duration.zero);
+    expect(requests, 1);
+  });
+
+  test('boot does not fetch restored bindings after logout', () async {
+    var requests = 0;
+    final fixture = await _identityFixture(
+      (_, __) {
+        requests++;
+        return http.Response('{"success":true,"data":[]}', 200);
+      },
+      bound: false,
+    );
+    await fixture.thirdParty.applySyncMerge([_gradescopeAccount('new', 'new-token')], {});
+    await fixture.auth.logout();
+    fixture.service.enableAutoRefetch();
+    await Future<void>.delayed(Duration.zero);
+    expect(requests, 0);
+    expect(fixture.service.visibleAssignments, isEmpty);
+  });
+
   test('a second full refresh shares the pending result', () async {
     final response = Completer<http.Response>();
     final requested = Completer<void>();

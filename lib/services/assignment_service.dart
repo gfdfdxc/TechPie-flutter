@@ -320,6 +320,7 @@ class AssignmentService extends ChangeNotifier {
     _primaryIdentity = _auth.session?.userId;
     _sourceIdentities = _currentSources();
     _hiddenSourceIdentities = _currentHiddenSources();
+    _lastConfiguredSources = _configuredSources;
     // Refetch when bindings or auth change *after* initial app boot.
     // The initial fetch is kicked off explicitly from main.dart so we
     // don't double-fire during service initialization.
@@ -330,6 +331,7 @@ class AssignmentService extends ChangeNotifier {
 
   bool _autoRefetchEnabled = false;
   bool _startupSourcesChanged = false;
+  Set<String> _lastConfiguredSources = const {};
   _ExamSelection? _lastRefetchedExamSelection;
 
   /// Allow auto-refetch on auth/binding changes. Call after the first
@@ -353,7 +355,10 @@ class AssignmentService extends ChangeNotifier {
       for (final key in {..._sourceIdentities.keys, ...sources.keys})
         if (_sourceIdentities[key] != sources[key]) key,
     };
-    if (primaryChanged || changed.isNotEmpty) {
+    final nextConfigured = _configuredSources;
+    final configuredChanged = !setEquals(_lastConfiguredSources, nextConfigured);
+    _lastConfiguredSources = nextConfigured;
+    if (primaryChanged || changed.isNotEmpty || configuredChanged) {
       final wasSignedIn = _primaryIdentity != null;
       final previousHiddenSources = _hiddenSourceIdentities;
       _primaryIdentity = primary;
@@ -402,7 +407,9 @@ class AssignmentService extends ChangeNotifier {
     if (_signedOut) return;
     if (_loading) {
       // Renewal status notifications must not retry the active sync.
-      if (primaryChanged || changed.isNotEmpty) _refetchPending = true;
+      if (primaryChanged || changed.isNotEmpty || configuredChanged) {
+        _refetchPending = true;
+      }
       return;
     }
     if (!_schedule.suppressAssignmentRefetch) _lastRefetchedExamSelection = _examSelection;
@@ -1579,7 +1586,12 @@ class AssignmentService extends ChangeNotifier {
     final epoch = _identityEpoch;
     final refresh = ++_gradescopeRefresh;
     final node = _tpAuth.gradescopeNode;
-    if (!node.isAvailable) return null;
+    if (!node.isAvailable && !node.canRenew) {
+      if (_hasRefreshIdentity(epoch)) {
+        _platformErrors['gradescope'] = 'token 已失效，请重新绑定';
+      }
+      return null;
+    }
     try {
       final result = await _tpAuth.sessionTree.withCookie<({http.Response response, String token})?>(
         node,
@@ -1598,12 +1610,12 @@ class AssignmentService extends ChangeNotifier {
           );
         },
       );
-      if (result == null || !_hasRefreshIdentity(epoch)) return null;
-      final resp = result.response;
-      if (resp.statusCode == 401) {
+      if (!_hasRefreshIdentity(epoch)) return null;
+      if (result == null || result.response.statusCode == 401) {
         _platformErrors['gradescope'] = 'token 已失效，请重新绑定';
         return null;
       }
+      final resp = result.response;
       final items = _parseDeadlinesResponse(resp, 'gradescope');
       if (items == null || kIsWeb) return items;
       final candidates = {
@@ -1686,7 +1698,12 @@ class AssignmentService extends ChangeNotifier {
     }
 
     final node = _tpAuth.hydroNode;
-    if (!node.isAvailable) return null;
+    if (!node.isAvailable && !node.canRenew) {
+      if (_hasRefreshIdentity(epoch)) {
+        _platformErrors['hydro'] = 'token 已失效，请重新绑定';
+      }
+      return null;
+    }
 
     final byDomain = <(String, List<Assignment>)>[];
     var hadError = false;

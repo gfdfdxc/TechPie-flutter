@@ -580,7 +580,7 @@ class SyncService extends ChangeNotifier {
       await _applyEnvelope(merged, cloudCopy: cloud, applyEcard: applyEcard);
       await _markSynced();
       notifyListeners();
-      return !_envelopeEquals(cloud, merged);
+      return cloud.sanitized || !_envelopeEquals(cloud, merged);
     });
     if (needsUpload == null || !_isCurrentSession(generation)) return stopped;
     if (needsUpload) {

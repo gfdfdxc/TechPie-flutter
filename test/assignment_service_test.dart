@@ -392,6 +392,103 @@ void main() {
     expect(fixture.service.visibleAssignments, isEmpty);
   });
 
+  test('Gradescope 401 without auto-renew records a platform error instead of failing silently', () async {
+    final fixture = await _identityFixture(
+      (url, _) {
+        expect(url.path, endsWith('/deadlines/gradescope'));
+        return http.Response('{"success":false,"error":"unauthorized"}', 401);
+      },
+      cached: const [],
+    );
+
+    final outcome = await fixture.service.fetchAssignments();
+
+    expect(outcome, AssignmentRefreshOutcome.failed);
+    expect(fixture.service.platformErrors['gradescope'], 'token 已失效，请重新绑定');
+  });
+
+  test('empty-token non-renewable Gradescope and Hydro bindings report platform errors', () async {
+    final gsFixture = await _identityFixture(
+      (_, __) => throw StateError('No network call expected for non-renewable empty token'),
+      bound: false,
+      cached: const [],
+    );
+    gsFixture.thirdParty.sessionTree.setAccount(
+      ThirdPartyPlatform.gradescope,
+      _gradescopeAccount('synthetic@example.edu', ''),
+    );
+
+    expect(await gsFixture.service.fetchAssignments(), AssignmentRefreshOutcome.failed);
+    expect(gsFixture.service.platformErrors['gradescope'], 'token 已失效，请重新绑定');
+
+    final hydroFixture = await _identityFixture(
+      (_, __) => throw StateError('No network call expected for non-renewable empty token'),
+      bound: false,
+      cached: const [],
+    );
+    hydroFixture.thirdParty.sessionTree.setAccount(
+      ThirdPartyPlatform.hydro,
+      ThirdPartyAccount(
+        platform: ThirdPartyPlatform.hydro,
+        account: 'synthetic-hydro',
+        token: '',
+        hydroDomains: const ['demo'],
+        boundAt: DateTime.utc(2026),
+      ),
+    );
+
+    expect(await hydroFixture.service.fetchAssignments(), AssignmentRefreshOutcome.failed);
+    expect(hydroFixture.service.platformErrors['hydro'], 'token 已失效，请重新绑定');
+  });
+
+  test('empty-token Gradescope binding with auto-renew renews and loads Deadlines', () async {
+    final paths = <String>[];
+    final fixture = await _identityFixture(
+      (url, body) {
+        paths.add(url.path);
+        if (url.path.endsWith('/auth/third-party/gradescope')) {
+          expect(body['account'], 'synthetic@example.edu');
+          expect(body['password'], 'synthetic-password');
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {'token': 'renewed-token'},
+            }),
+            200,
+          );
+        }
+        expect(url.path, endsWith('/deadlines/gradescope'));
+        expect(body['token'], 'renewed-token');
+        return _deadlineResponse([
+          _assignmentJson(
+            id: 'renewed-gs',
+            platform: 'gradescope',
+            due: DateTime.utc(2027),
+          ),
+        ]);
+      },
+      account: ThirdPartyAccount(
+        platform: ThirdPartyPlatform.gradescope,
+        account: 'synthetic@example.edu',
+        token: '',
+        autoRenew: true,
+        password: 'synthetic-password',
+        boundAt: DateTime.utc(2026),
+      ),
+      cached: const [],
+    );
+
+    final outcome = await fixture.service.fetchAssignments();
+
+    expect(outcome, AssignmentRefreshOutcome.succeeded);
+    expect(fixture.service.platformErrors, isEmpty);
+    expect(fixture.service.visibleAssignments.map((a) => a.id), ['renewed-gs']);
+    expect(paths, [
+      endsWith('/auth/third-party/gradescope'),
+      endsWith('/deadlines/gradescope'),
+    ]);
+  });
+
   test('a second full refresh shares the pending result', () async {
     final response = Completer<http.Response>();
     final requested = Completer<void>();

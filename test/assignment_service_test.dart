@@ -595,6 +595,71 @@ void main() {
     expect(service.platformErrors, isEmpty);
   });
 
+  test('empty successful Gradescope proxy response recovers two courses and unpublished work', () async {
+    final reads = <String>[];
+    var failFirst = false;
+    final fixture = await _identityFixture(
+      (_, __) => _deadlineResponse([]),
+      cached: [],
+      inner: MockClient((request) async {
+        expect(request.url.host, 'www.gradescope.com');
+        expect(request.method, 'GET');
+        expect(request.followRedirects, isFalse);
+        expect(request.headers['access-token'], 'old-token');
+        reads.add(request.url.path);
+        if (request.url.path == '/api/mobile/v1/courses') {
+          return http.Response('[{"id":17,"name":"A"},{"id":18,"name":"B"}]', 200);
+        }
+        final course = int.parse(request.url.pathSegments[4]);
+        if (failFirst && course == 17) return http.Response('', 502);
+        final rows = [
+          for (var i = 1; i <= 6; i++)
+            {
+              'course_id': course, 'id': course * 10 + i, 'title': 'HW $i',
+              'due_date': '2027-01-02T19:00:00.000000-07:00',
+              'final_due_date': '2027-01-09T19:00:00.000000-07:00',
+              'student_submission': true,
+              'published': course == 18 && i < 6,
+              'total_points': 20,
+              'submission': course == 18 && i == 6
+                  ? null
+                  : {'assignment_id': course * 10 + i, 'graded': true, 'score': '0.0'},
+            },
+        ];
+        return http.Response(jsonEncode(rows), 200);
+      }),
+    );
+    final service = fixture.service;
+    expect(await service.fetchPlatform('gradescope'), AssignmentRefreshOutcome.succeeded);
+    expect(reads, hasLength(3));
+    expect(service.assignments, hasLength(12));
+    final pending = service.assignments.singleWhere((a) => !a.submitted);
+    expect(pending.due.toUtc(), DateTime.utc(2027, 1, 3, 2));
+    expect(pending.lateDue!.toUtc(), DateTime.utc(2027, 1, 10, 2));
+    expect(pending.url, 'https://www.gradescope.com/courses/18/assignments/186');
+    expect(service.assignments.where((a) => a.graded), hasLength(5));
+    expect(service.assignments.where((a) => a.score != null), hasLength(5));
+    expect(fixture.storage.loadCachedAssignments(), hasLength(12));
+    failFirst = true;
+    expect(await service.fetchPlatform('gradescope'), AssignmentRefreshOutcome.partiallySucceeded);
+    expect(service.assignments, hasLength(12));
+    expect(service.platformErrors, contains('gradescope'));
+  });
+
+  test('failed Gradescope verification preserves cache, confirmed empty list clears it', () async {
+    var response = http.Response('<html>login</html>', 200);
+    final fixture = await _identityFixture(
+      (_, __) => _deadlineResponse([]),
+      inner: MockClient((_) async => response),
+    );
+    final service = fixture.service;
+    expect(await service.fetchPlatform('gradescope'), AssignmentRefreshOutcome.failed);
+    expect(service.assignments.map((a) => a.id), contains('old-cache'));
+    response = http.Response('[]', 200);
+    expect(await service.fetchPlatform('gradescope'), AssignmentRefreshOutcome.succeeded);
+    expect(service.assignments.map((a) => a.id), isNot(contains('old-cache')));
+  });
+
   test('publishes all deadlines before the Gradescope score lookup finishes', () async {
     final scoreRequested = Completer<void>();
     final scoreResponse = Completer<http.Response>();
@@ -1795,7 +1860,13 @@ Future<
       ),
     ],
   );
-  final client = _AssignmentHttpClient(handler, inner: inner);
+  final client = _AssignmentHttpClient(
+    handler,
+    inner: inner ?? MockClient((request) async {
+      if (request.url.path == '/api/mobile/v1/courses') return http.Response('[]', 200);
+      return http.Response('', 404);
+    }),
+  );
   final auth = AuthService(storage, client, UniAuthService());
   final thirdParty = ThirdPartyAuthService(storage, client, idsClient: idsClient);
   await auth.loadSession();

@@ -1618,6 +1618,20 @@ class AssignmentService extends ChangeNotifier {
       final resp = result.response;
       final items = _parseDeadlinesResponse(resp, 'gradescope');
       if (items == null || kIsWeb) return items;
+      if (items.isEmpty) {
+        bool isCurrent() => _hasRefreshIdentity(epoch) && refresh == _gradescopeRefresh;
+        final verified = await fetchGradescopeDeadlines(
+          _http,
+          result.token,
+          cached: _remoteAssignments.where((a) => a.platform.toLowerCase() == 'gradescope'),
+          isCurrent: isCurrent,
+        );
+        if (!isCurrent()) return null;
+        if (verified.partial) {
+          _platformErrors['gradescope'] = '部分课程同步失败，已保留这些课程的缓存';
+        }
+        return verified.items;
+      }
       final candidates = {
         for (final item in items)
           if (item.submitted && item.score == null && canFetchGradescopeScore(item))
